@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Pinsight Canvas</title>
+    <script>
+      (function () {
+        try {
+          var params = new URLSearchParams(window.location.search);
+          var token = params.get('token');
+          if (token) {
+            window.sessionStorage.setItem('pinsight_token', token);
+            params.delete('token');
+            var qs = params.toString();
+            var nextUrl = window.location.pathname + (qs ? '?' + qs : '') + window.location.hash;
+            window.history.replaceState(null, '', nextUrl);
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[#ECEEF2] text-zinc-900 overflow-hidden select-none antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

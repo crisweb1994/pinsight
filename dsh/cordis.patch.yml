@@ -1,0 +1,21 @@
+# Pinsight 的 DeepSeek Harness（dsh）接入补丁
+# 用法：
+#   dsh headless --patch ./dsh/cordis.patch.yml "你的任务"
+#   dsh web --patch ./dsh/cordis.patch.yml
+# 或将下方 - insert 条目追加到 ~/.dsh/profiles/desktop/cordis.patch.yml 中供桌面端常驻使用。
+#
+# 本地源码调试（未发包时）可将 command/args 替换为：
+#   command: node
+#   args: ["<path-to-pinsight-repo>/packages/cli/dist/bin.js", "mcp"]
+- insert:
+    - id: mcp-pinsight
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: pinsight
+        transport: stdio
+        command: npx
+        args:
+          - -y
+          - pinsight
+          - mcp
+        env: {}

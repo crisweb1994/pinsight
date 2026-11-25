@@ -1,0 +1,40 @@
+{
+  "name": "@pinsight/vite",
+  "version": "0.1.0",
+  "description": "Vite dev plugin for Pinsight — multi-variant UI exploration & spatial DOM pinning",
+  "license": "MIT",
+  "keywords": ["pinsight", "vite", "vite-plugin", "react", "ai", "mcp", "ui"],
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "vite": "^5.0.0 || ^6.0.0"
+  },
+  "dependencies": {
+    "@pinsight/server": "workspace:*"
+  },
+  "devDependencies": {
+    "@pinsight/bridge": "workspace:*",
+    "@pinsight/shared": "workspace:*",
+    "vite": "^6.0.7"
+  }
+}

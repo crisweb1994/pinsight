@@ -1,0 +1,43 @@
+{
+  "name": "@pinsight/server",
+  "version": "0.1.0",
+  "description": "Local-first canvas daemon server for Pinsight visual AI frontend workbench",
+  "license": "MIT",
+  "keywords": ["pinsight", "ai", "frontend", "canvas", "mcp", "vite"],
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./bin": {
+      "import": "./dist/bin.js",
+      "default": "./dist/bin.js"
+    }
+  },
+  "files": [
+    "dist",
+    "public"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "chokidar": "^4.0.3",
+    "ws": "^8.18.0",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@pinsight/shared": "workspace:*",
+    "@types/ws": "^8.5.13"
+  }
+}

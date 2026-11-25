@@ -1,0 +1,42 @@
+{
+  "name": "pinsight",
+  "version": "0.1.0",
+  "description": "CLI and stdio MCP server for Pinsight visual AI frontend workbench",
+  "license": "MIT",
+  "keywords": ["pinsight", "mcp", "cli", "ai", "frontend", "canvas", "dom-pins"],
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "bin": {
+    "pinsight": "./dist/bin.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "skills"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@pinsight/server": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.11.0",
+    "cac": "^6.7.14",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@pinsight/shared": "workspace:*"
+  }
+}
