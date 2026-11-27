@@ -1,8 +1,17 @@
 {
   "name": "@pinsight/server",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Local-first canvas daemon server for Pinsight visual AI frontend workbench",
   "license": "MIT",
+  "homepage": "https://github.com/crisweb1994/pinsight#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/crisweb1994/pinsight.git",
+    "directory": "packages/server"
+  },
+  "bugs": {
+    "url": "https://github.com/crisweb1994/pinsight/issues"
+  },
   "keywords": ["pinsight", "ai", "frontend", "canvas", "mcp", "vite"],
   "engines": {
     "node": ">=20.11.0"

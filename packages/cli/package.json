@@ -1,8 +1,17 @@
 {
   "name": "pinsight",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "CLI and stdio MCP server for Pinsight visual AI frontend workbench",
   "license": "MIT",
+  "homepage": "https://github.com/crisweb1994/pinsight#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/crisweb1994/pinsight.git",
+    "directory": "packages/cli"
+  },
+  "bugs": {
+    "url": "https://github.com/crisweb1994/pinsight/issues"
+  },
   "keywords": ["pinsight", "mcp", "cli", "ai", "frontend", "canvas", "dom-pins"],
   "engines": {
     "node": ">=20.11.0"

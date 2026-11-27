@@ -1,8 +1,17 @@
 {
   "name": "@pinsight/vite",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Vite dev plugin for Pinsight — multi-variant UI exploration & spatial DOM pinning",
   "license": "MIT",
+  "homepage": "https://github.com/crisweb1994/pinsight#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/crisweb1994/pinsight.git",
+    "directory": "packages/vite"
+  },
+  "bugs": {
+    "url": "https://github.com/crisweb1994/pinsight/issues"
+  },
   "keywords": ["pinsight", "vite", "vite-plugin", "react", "ai", "mcp", "ui"],
   "engines": {
     "node": ">=20.11.0"

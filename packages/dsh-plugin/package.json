@@ -1,8 +1,17 @@
 {
   "name": "dsh-plugin-pinsight",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Native DeepSeek Harness (Cordis) plugin for Pinsight visual AI frontend workbench",
   "license": "MIT",
+  "homepage": "https://github.com/crisweb1994/pinsight/tree/main/packages/dsh-plugin#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/crisweb1994/pinsight.git",
+    "directory": "packages/dsh-plugin"
+  },
+  "bugs": {
+    "url": "https://github.com/crisweb1994/pinsight/issues"
+  },
   "keywords": [
     "deepseek-harness",
     "dsh-plugin",
