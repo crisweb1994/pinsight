@@ -26,6 +26,8 @@ export interface PinsightPluginOptions {
   autoStartServer?: boolean;
   /** Override canvasOrigin when autoStartServer is false */
   canvasOrigin?: string;
+  /** Additional CSP frame-ancestors entries to allow in dev mode (e.g. custom host origin) */
+  frameAncestors?: string[];
 }
 
 export * from './frame-headers.js';
@@ -104,7 +106,13 @@ export function pinsight(options: PinsightPluginOptions = {}): Plugin[] {
 
       // 1. Frame headers middleware (strip X-Frame-Options, relax CSP frame-ancestors)
       server.middlewares.use((req, res, next) => {
-        installFrameHeadersMiddleware(req, res, () => canvasOrigin, next);
+        installFrameHeadersMiddleware(
+          req,
+          res,
+          () => canvasOrigin,
+          next,
+          () => options.frameAncestors ?? [],
+        );
       });
 
       // 2. Internal compile-check endpoint (local + Bearer token fallback)

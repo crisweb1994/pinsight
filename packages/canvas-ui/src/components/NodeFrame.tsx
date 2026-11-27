@@ -24,10 +24,12 @@ import {
   Tablet,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
-import { apiFetch } from '../lib/api.js';
+import { apiFetch, createDispatchRequestId } from '../lib/api.js';
 import { copyToClipboard } from '../lib/clipboard.js';
+import { executeHarnessDispatch } from '../lib/dispatch.js';
 import { formatPromotePrompt } from '../prompts/templates.js';
 import { useCanvasStore } from '../store/canvas-store.js';
 
@@ -60,6 +62,7 @@ export function NodeFrame({
   const isReady = useCanvasStore((s) => s.nodeReady[node.id] ?? false);
   const pinRects = useCanvasStore((s) => s.pinRectsByNode[node.id]) ?? EMPTY_PIN_RECTS;
   const pins = useCanvasStore((s) => s.pins);
+  const harness = useCanvasStore((s) => s.harness);
   const errorReport = useCanvasStore((s) => s.errorsByNode[node.id]);
 
   const setNodeMode = useCanvasStore((s) => s.setNodeMode);
@@ -75,6 +78,7 @@ export function NodeFrame({
   const [sizeMenuOpen, setSizeMenuOpen] = useState(false);
   const [promotePromptText, setPromotePromptText] = useState<string | null>(null);
   const [promoteCopied, setPromoteCopied] = useState(false);
+  const [promoting, setPromoting] = useState(false);
 
   const iframeSrc =
     node.source.type === 'file'
@@ -236,6 +240,24 @@ export function NodeFrame({
         ? '已复制「移交落入 src/」指令，请粘贴到 DeepSeek Harness 执行'
         : '已生成移交指令，请点击弹窗内复制按钮粘贴到 DeepSeek Harness',
     );
+  };
+
+  const handlePromoteDispatch = async () => {
+    if (node.source.type !== 'file' || promoting) return;
+    setPromoting(true);
+    try {
+      await executeHarnessDispatch({
+        payload: {
+          requestId: createDispatchRequestId(),
+          kind: 'promote',
+          nodeId: node.id,
+        },
+        label: `直投移交方案 ${title}`,
+        onFallbackCopy: handlePromoteCopy,
+      });
+    } finally {
+      setPromoting(false);
+    }
   };
 
   const handleDeleteUrlNode = async () => {
@@ -407,15 +429,29 @@ export function NodeFrame({
             <span className="h-3.5 w-px bg-black/[0.08] mx-0.5" />
 
             {node.source.type === 'file' ? (
-              <button
-                type="button"
-                onClick={handlePromoteCopy}
-                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-[9px] text-zinc-700 hover:bg-zinc-900 hover:text-white transition"
-                title="生成「移交落入真实工程」指令"
-              >
-                <Rocket className="w-3 h-3" />
-                移交 src/
-              </button>
+              <>
+                {harness.connected && (
+                  <button
+                    type="button"
+                    disabled={promoting}
+                    onClick={handlePromoteDispatch}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-[9px] bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 transition"
+                    title="直接将移交落盘指令（含 4 条落地要求）发送给 DeepSeek Harness"
+                  >
+                    <Zap className="w-3 h-3" />
+                    {promoting ? '移交中' : '直投移交'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handlePromoteCopy}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-[9px] text-zinc-700 hover:bg-zinc-900 hover:text-white transition"
+                  title="生成「移交落入真实工程」指令"
+                >
+                  <Rocket className="w-3 h-3" />
+                  移交 src/
+                </button>
+              </>
             ) : (
               <button
                 type="button"

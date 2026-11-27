@@ -1,0 +1,4 @@
+# DeepSeek Harness bundle patch for dsh-plugin-pinsight
+- insert:
+    - id: pinsight
+      name: dsh-plugin-pinsight

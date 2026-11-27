@@ -49,14 +49,14 @@ export async function computeStats(workspaceRoot: string): Promise<StatsSummary>
   ).length;
   const reopenRate = fixedCount > 0 ? reopenFromFixedCount / fixedCount : null;
 
-  // Delivery friction: last pin_created in each batch -> immediately following mcp_get_pins or pin_copied
+  // Delivery friction: last pin_created in each batch -> immediately following mcp_get_pins, pin_copied, or dsh_dispatched
   const deliveryFrictionSamplesMs: number[] = [];
   let lastPinCreatedTs: number | null = null;
   for (const ev of events) {
     if (ev.type === 'pin_created') {
       lastPinCreatedTs = ev.ts;
     } else if (
-      (ev.type === 'mcp_get_pins' || ev.type === 'pin_copied') &&
+      (ev.type === 'mcp_get_pins' || ev.type === 'pin_copied' || ev.type === 'dsh_dispatched') &&
       lastPinCreatedTs !== null
     ) {
       const delta = ev.ts - lastPinCreatedTs;
@@ -68,7 +68,9 @@ export async function computeStats(workspaceRoot: string): Promise<StatsSummary>
   }
 
   // Combo usage rate: promotes followed by a URL-node pin_created within 24h (supplemented by trial-log.md)
-  const promotes = events.filter((e) => e.type === 'promote_copied');
+  const promotes = events.filter(
+    (e) => e.type === 'promote_copied' || (e.type === 'dsh_dispatched' && e.kind === 'promote'),
+  );
   const urlPinCreates = events.filter(
     (e) => e.type === 'pin_created' && e.nodeId.startsWith('url:'),
   );

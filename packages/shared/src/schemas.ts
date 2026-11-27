@@ -218,8 +218,36 @@ export const ArtifactEventSchema = z.discriminatedUnion('type', [
     nodeId: z.string(),
     pinCount: z.number().int().min(0),
   }),
+  z.object({
+    ts: z.number(),
+    type: z.literal('dsh_dispatched'),
+    kind: z.enum(['pins', 'promote']),
+    pinIds: z.array(z.string()),
+    nodeId: z.string().optional(),
+    sessionId: z.string().optional(),
+    latencyMs: z.number().int().min(0).optional(),
+  }),
 ]);
 export type ArtifactEvent = z.infer<typeof ArtifactEventSchema>;
+
+const DispatchBaseSchema = z.object({
+  requestId: z.string().min(8).max(64),
+  sessionId: z.string().min(1).optional(),
+  targetClientId: z.string().min(1).optional(),
+});
+
+export const DispatchRequestSchema = z.discriminatedUnion('kind', [
+  DispatchBaseSchema.extend({
+    kind: z.literal('pins'),
+    pinIds: z.array(z.string().min(1)).min(1).max(100),
+    nodeId: z.string().min(1).optional(),
+  }),
+  DispatchBaseSchema.extend({
+    kind: z.literal('promote'),
+    nodeId: z.string().min(1),
+  }),
+]);
+export type DispatchRequest = z.infer<typeof DispatchRequestSchema>;
 
 export const CreatePinRequestSchema = z.object({
   nodeId: z.string().min(1),

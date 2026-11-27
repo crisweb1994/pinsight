@@ -7,9 +7,11 @@ import {
   Minus,
   Plus,
   Sparkles,
+  Zap,
 } from 'lucide-react';
-import { apiFetch } from '../lib/api.js';
+import { apiFetch, createDispatchRequestId } from '../lib/api.js';
 import { copyToClipboard } from '../lib/clipboard.js';
+import { executeHarnessDispatch } from '../lib/dispatch.js';
 import { formatPinsMarkdown } from '../prompts/templates.js';
 import { useCanvasStore } from '../store/canvas-store.js';
 
@@ -35,6 +37,7 @@ export function Toolbar({
   const nodes = useCanvasStore((s) => s.canvas.nodes);
   const variantMetas = useCanvasStore((s) => s.variantMetas);
   const warnings = useCanvasStore((s) => s.warnings);
+  const harness = useCanvasStore((s) => s.harness);
   const upsertNode = useCanvasStore((s) => s.upsertNode);
   const showToast = useCanvasStore((s) => s.showToast);
 
@@ -42,9 +45,28 @@ export function Toolbar({
   const [urlInput, setUrlInput] = useState('');
   const [titleInput, setTitleInput] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [dispatching, setDispatching] = useState(false);
 
   const openPins = pins.filter((p) => p.status === 'open');
   const workspaceName = workspaceRoot ? workspaceRoot.split(/[\\/]/).filter(Boolean).pop() : '';
+
+  const handleDispatchAllOpen = async () => {
+    if (openPins.length === 0 || dispatching) return;
+    setDispatching(true);
+    try {
+      await executeHarnessDispatch({
+        payload: {
+          requestId: createDispatchRequestId(),
+          kind: 'pins',
+          pinIds: openPins.map((p) => p.id),
+        },
+        label: `直投 ${openPins.length} 条待修复图钉`,
+        onFallbackCopy: handleCopyAllOpen,
+      });
+    } finally {
+      setDispatching(false);
+    }
+  };
 
   const handleCopyAllOpen = async () => {
     const md = formatPinsMarkdown(openPins, nodes, variantMetas);
@@ -127,6 +149,15 @@ export function Toolbar({
             </span>
             {connected ? 'Connected' : 'Reconnecting'}
           </span>
+          {harness.connected && (
+            <>
+              <span className="h-3.5 w-px bg-black/[0.08] mx-0.5" />
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-700">
+                <Zap className="w-3 h-3 text-indigo-600" />
+                DSH
+              </span>
+            </>
+          )}
         </div>
 
         {warnings.length > 0 && (
@@ -153,6 +184,24 @@ export function Toolbar({
 
           <span className="h-4 w-px bg-black/[0.08] mx-1" />
 
+          {harness.connected && (
+            <button
+              type="button"
+              onClick={handleDispatchAllOpen}
+              disabled={openPins.length === 0 || dispatching}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs disabled:opacity-40 transition"
+              title="直接投递待修复图钉给 DeepSeek Harness（无需复制粘贴）"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              <span>{dispatching ? '直投中...' : '直投 DSH'}</span>
+              {openPins.length > 0 && (
+                <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-white/20 text-white tabular-nums leading-none">
+                  {openPins.length}
+                </span>
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleCopyAllOpen}
@@ -160,8 +209,8 @@ export function Toolbar({
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-xl text-zinc-700 hover:bg-black/[0.045] disabled:opacity-40 disabled:hover:bg-transparent transition"
           >
             <Copy className="w-3.5 h-3.5 text-zinc-500" />
-            <span>复制待办图钉</span>
-            {openPins.length > 0 && (
+            <span>{harness.connected ? '复制' : '复制待办图钉'}</span>
+            {!harness.connected && openPins.length > 0 && (
               <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-red-500/12 text-red-600 tabular-nums leading-none">
                 {openPins.length}
               </span>

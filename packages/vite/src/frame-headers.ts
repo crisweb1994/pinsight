@@ -1,6 +1,18 @@
 import type http from 'node:http';
 
-export function relaxFrameAncestorsCsp(cspValue: string, canvasOrigin: string): string {
+export function getDefaultDevFrameAncestors(canvasOrigin: string): string[] {
+  const base = ['http://localhost:*', 'http://127.0.0.1:*', 'http://[::1]:*'];
+  if (canvasOrigin.toLowerCase().startsWith('https://')) {
+    return [...base, 'https://localhost:*', 'https://127.0.0.1:*', 'https://[::1]:*'];
+  }
+  return base;
+}
+
+export function relaxFrameAncestorsCsp(
+  cspValue: string,
+  canvasOrigin: string,
+  extraAncestors: readonly string[] = [],
+): string {
   const directives = cspValue
     .split(';')
     .map((d) => d.trim())
@@ -13,6 +25,12 @@ export function relaxFrameAncestorsCsp(cspValue: string, canvasOrigin: string): 
     const rest = tokens.slice(1).filter((t) => t.toLowerCase() !== "'none'");
     if (!rest.includes("'self'")) rest.unshift("'self'");
     if (!rest.includes(canvasOrigin)) rest.push(canvasOrigin);
+    for (const raw of extraAncestors) {
+      const ancestor = raw.trim();
+      if (ancestor && !rest.includes(ancestor)) {
+        rest.push(ancestor);
+      }
+    }
     return `frame-ancestors ${rest.join(' ')}`;
   });
   return modified ? updated.join('; ') : cspValue;
@@ -23,6 +41,7 @@ export function installFrameHeadersMiddleware(
   res: http.ServerResponse,
   getCanvasOrigin: () => string,
   next: () => void,
+  getExtraAncestors?: () => readonly string[],
 ): void {
   const originalWriteHead = res.writeHead.bind(res);
 
@@ -32,6 +51,9 @@ export function installFrameHeadersMiddleware(
     maybeHeaders?: http.OutgoingHttpHeaders | http.OutgoingHttpHeader[],
   ) {
     const canvasOrigin = getCanvasOrigin();
+    const extraAncestors = canvasOrigin
+      ? [...getDefaultDevFrameAncestors(canvasOrigin), ...(getExtraAncestors?.() ?? [])]
+      : [];
 
     // Remove X-Frame-Options already set via res.setHeader
     for (const name of res.getHeaderNames()) {
@@ -40,11 +62,11 @@ export function installFrameHeadersMiddleware(
       } else if (name.toLowerCase() === 'content-security-policy' && canvasOrigin) {
         const val = res.getHeader(name);
         if (typeof val === 'string') {
-          res.setHeader(name, relaxFrameAncestorsCsp(val, canvasOrigin));
+          res.setHeader(name, relaxFrameAncestorsCsp(val, canvasOrigin, extraAncestors));
         } else if (Array.isArray(val)) {
           res.setHeader(
             name,
-            val.map((v) => relaxFrameAncestorsCsp(String(v), canvasOrigin)),
+            val.map((v) => relaxFrameAncestorsCsp(String(v), canvasOrigin, extraAncestors)),
           );
         }
       }
@@ -62,7 +84,7 @@ export function installFrameHeadersMiddleware(
           const val = String(arg[i + 1] ?? '');
           if (key.toLowerCase() === 'x-frame-options') continue;
           if (key.toLowerCase() === 'content-security-policy' && canvasOrigin) {
-            out.push(key, relaxFrameAncestorsCsp(val, canvasOrigin));
+            out.push(key, relaxFrameAncestorsCsp(val, canvasOrigin, extraAncestors));
           } else {
             out.push(key, val);
           }
@@ -75,8 +97,8 @@ export function installFrameHeadersMiddleware(
         if (key.toLowerCase() === 'x-frame-options') continue;
         if (key.toLowerCase() === 'content-security-policy' && canvasOrigin && val !== undefined) {
           cleaned[key] = Array.isArray(val)
-            ? val.map((v) => relaxFrameAncestorsCsp(String(v), canvasOrigin))
-            : relaxFrameAncestorsCsp(String(val), canvasOrigin);
+            ? val.map((v) => relaxFrameAncestorsCsp(String(v), canvasOrigin, extraAncestors))
+            : relaxFrameAncestorsCsp(String(val), canvasOrigin, extraAncestors);
         } else {
           cleaned[key] = val;
         }

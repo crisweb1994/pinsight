@@ -1,4 +1,5 @@
 import type { CanvasNode, SpatialPin, VariantMeta } from '@pinsight/shared';
+import { PROMOTE_REQUIREMENTS } from '@pinsight/shared/browser';
 
 const STATUS_LABELS: Record<SpatialPin['status'], string> = {
   open: '待修复',
@@ -82,10 +83,9 @@ export function formatPromotePrompt(
 
   lines.push('');
   lines.push('### 落地要求');
-  lines.push('1. 复用该方案的 UI 结构与样式规范，按当前项目 `src/` 目录约定与路由配置正式注册页面；');
-  lines.push('2. 将方案中的 `mock.ts` 模拟数据替换为项目真实 API Service / 数据源与状态管理；');
-  lines.push('3. 保留组件库主题与已有交互细节，确保无编译与类型错误；');
-  lines.push('4. 完成后请直接告知新注册的本地访问路由 URL（如 `/orders/new`），我将添加到画布中继续做 1→100 精修。');
+  PROMOTE_REQUIREMENTS.forEach((req, idx) => {
+    lines.push(`${idx + 1}. ${req}`);
+  });
 
   if (openPins.length > 0) {
     lines.push('');

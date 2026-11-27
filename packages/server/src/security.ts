@@ -33,6 +33,18 @@ export function isOriginAllowedForWs(
   return originHeader.trim().toLowerCase() === canvasOrigin.toLowerCase();
 }
 
+export function isOriginStrictCanvas(
+  originHeader: string | undefined,
+  canvasOrigin: string,
+): boolean {
+  if (!originHeader) return false;
+  return originHeader.trim().toLowerCase() === canvasOrigin.toLowerCase();
+}
+
+export function isOriginAbsent(originHeader: string | undefined): boolean {
+  return originHeader === undefined;
+}
+
 export function timingSafeTokenEqual(provided: string, expected: string): boolean {
   const a = Buffer.from(provided, 'utf8');
   const b = Buffer.from(expected, 'utf8');

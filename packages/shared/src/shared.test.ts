@@ -3,9 +3,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  ArtifactEventSchema,
+  DispatchRequestSchema,
+  PROMOTE_REQUIREMENTS,
   type RuntimeInfo,
   SecurityError,
   atomicWriteJson,
+  buildPinsDispatchInstruction,
+  buildPromoteDispatchInstruction,
   cleanupRuntimeInfo,
   discoverActiveInstance,
   ensureArtifactsGitignore,
@@ -228,5 +233,117 @@ describe('@pinsight/shared', () => {
       topic: 'order',
       variant: 'v1',
     });
+  });
+
+  it('disables Level 4 global fallback when allowGlobalFallback is false', async () => {
+    const home = await makeTempDir('dsh-home-');
+    const projectA = await makeTempDir('dsh-proj-a-');
+    const projectB = await makeTempDir('dsh-proj-b-');
+
+    const infoA: RuntimeInfo = {
+      schemaVersion: 1,
+      pid: process.pid,
+      port: 4310,
+      token: generateAuthToken(),
+      workspaceRoot: projectA,
+      viteOrigin: 'http://localhost:5173',
+      canvasOrigin: 'http://localhost:4310',
+      canvasUrl: 'http://localhost:4310/?token=t',
+      startedAt: Date.now(),
+    };
+    await writeRuntimeInfo(projectA, infoA);
+    await upsertInstanceRegistry(infoA, home);
+
+    const mockProbe = async (info: RuntimeInfo) => ({
+      ok: true,
+      pid: info.pid,
+      workspaceRoot: info.workspaceRoot,
+      isCanvasOnline: true,
+    });
+
+    // Default allows Level 4 global single-instance fallback
+    const fallbackFound = await discoverActiveInstance({
+      cwd: projectB,
+      overrideHome: home,
+      probe: mockProbe,
+    });
+    expect(fallbackFound.status).toBe('found');
+
+    // With allowGlobalFallback: false, unrelated projectB must NOT fall back to projectA
+    const strictMiss = await discoverActiveInstance({
+      cwd: projectB,
+      overrideHome: home,
+      allowGlobalFallback: false,
+      probe: mockProbe,
+    });
+    expect(strictMiss.status).toBe('not_found');
+  });
+
+  it('validates DispatchRequestSchema, dsh_dispatched events, and builds trusted dispatch templates', () => {
+    const validPins = DispatchRequestSchema.safeParse({
+      requestId: 'req_12345678',
+      kind: 'pins',
+      pinIds: ['pin_a', 'pin_b'],
+      nodeId: 'url:1234',
+      prompt: 'ignored arbitrary text',
+    });
+    expect(validPins.success).toBe(true);
+    if (validPins.success) {
+      expect('prompt' in validPins.data).toBe(false);
+    }
+
+    const badPins = DispatchRequestSchema.safeParse({
+      requestId: 'req_12345678',
+      kind: 'pins',
+      pinIds: [],
+    });
+    expect(badPins.success).toBe(false);
+
+    const validPromote = DispatchRequestSchema.safeParse({
+      requestId: 'req_promote_1',
+      kind: 'promote',
+      nodeId: 'file:order/v1',
+    });
+    expect(validPromote.success).toBe(true);
+
+    const badPromote = DispatchRequestSchema.safeParse({
+      requestId: 'short',
+      kind: 'promote',
+      nodeId: 'file:order/v1',
+    });
+    expect(badPromote.success).toBe(false);
+
+    const parsedEvent = ArtifactEventSchema.safeParse({
+      ts: Date.now(),
+      type: 'dsh_dispatched',
+      kind: 'promote',
+      pinIds: ['pin_1'],
+      nodeId: 'file:order/v1',
+      sessionId: 'sess_1',
+      latencyMs: 120,
+    });
+    expect(parsedEvent.success).toBe(true);
+
+    const pinsInstruction = buildPinsDispatchInstruction({
+      pinIds: ['pin_1', 'pin_2'],
+      nodeId: 'file:order/v1',
+    });
+    expect(pinsInstruction).toContain('`pin_1`');
+    expect(pinsInstruction).toContain('`pin_2`');
+    expect(pinsInstruction).toContain('pinsight_get_pins');
+    expect(pinsInstruction).toContain('pinsight_mark_pins_fixed');
+
+    const promoteInstruction = buildPromoteDispatchInstruction({
+      nodeId: 'file:order/v1',
+      entryPath: '.pinsight/order/v1/index.tsx',
+      title: 'Order Split\nInjected',
+      openPinCount: 2,
+    });
+    expect(promoteInstruction).toContain('pinsight_get_overview');
+    expect(promoteInstruction).toContain('pinsight_get_pins');
+    expect(promoteInstruction).toContain('「Order Split Injected」');
+    for (const req of PROMOTE_REQUIREMENTS) {
+      expect(promoteInstruction).toContain(req);
+    }
   });
 });

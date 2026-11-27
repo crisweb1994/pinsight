@@ -4,7 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
-import { readRuntimeInfo } from '@pinsight/shared';
+import {
+  HARNESS_WS_CLOSE_SUPERSEDED,
+  PROMOTE_REQUIREMENTS,
+  readRuntimeInfo,
+} from '@pinsight/shared';
 import { type CanvasServerHandle, startCanvasServer } from './index.js';
 
 const tempDirs: string[] = [];
@@ -369,5 +373,404 @@ describe('@pinsight/server', () => {
     expect(regRes.status).toBe(200);
     const rt = await readRuntimeInfo(wsRoot);
     expect(rt?.viteOrigin).toBe('http://localhost:5174');
+  });
+
+  it('isolates /ws/harness from canvas clients, rejects Origin, supports multi-client & 4009 superseding, and pushes workspace-state', async () => {
+    const wsRoot = await makeTempDir();
+    const home = await makeTempDir('dsh-home-');
+    const srv = await startCanvasServer({
+      workspaceRoot: wsRoot,
+      viteOrigin: 'http://localhost:5173',
+      port: 0,
+      overrideHome: home,
+      watch: false,
+    });
+    handles.push(srv);
+
+    // 1. /ws/harness rejects any Origin header with 403
+    await expect(
+      new Promise((resolve, reject) => {
+        const ws = new WebSocket(`ws://localhost:${srv.port}/ws/harness`, {
+          origin: srv.canvasOrigin,
+          headers: { Authorization: `Bearer ${srv.token}` },
+        });
+        ws.on('open', () => resolve('open'));
+        ws.on('unexpected-response', (_req, res) => reject(res.statusCode));
+        ws.on('error', () => undefined);
+      }),
+    ).rejects.toBe(403);
+
+    // 2. /ws/harness rejects invalid Bearer token with 401
+    await expect(
+      new Promise((resolve, reject) => {
+        const ws = new WebSocket(`ws://localhost:${srv.port}/ws/harness`, {
+          headers: { Authorization: 'Bearer wrong-token' },
+        });
+        ws.on('open', () => resolve('open'));
+        ws.on('unexpected-response', (_req, res) => reject(res.statusCode));
+        ws.on('error', () => undefined);
+      }),
+    ).rejects.toBe(401);
+
+    const connectHarness = (clientId: string, mode: 'web' | 'desktop' | 'other') =>
+      new Promise<{
+        ws: WebSocket;
+        messages: Array<Record<string, unknown>>;
+        closedPromise: Promise<number>;
+      }>((resolve, reject) => {
+        const ws = new WebSocket(`ws://localhost:${srv.port}/ws/harness`, {
+          headers: { Authorization: `Bearer ${srv.token}` },
+        });
+        const messages: Array<Record<string, unknown>> = [];
+        const closedPromise = new Promise<number>((resClose) => {
+          ws.on('close', (code) => resClose(code));
+        });
+        ws.on('message', (data) => {
+          messages.push(JSON.parse(String(data)) as Record<string, unknown>);
+        });
+        ws.on('open', () => {
+          ws.send(
+            JSON.stringify({
+              type: 'harness:hello',
+              clientId,
+              harness: 'dsh',
+              mode,
+              dispatchable: true,
+              canCreateSession: mode !== 'other',
+              sessions: [],
+            }),
+          );
+          setTimeout(() => resolve({ ws, messages, closedPromise }), 50);
+        });
+        ws.on('error', reject);
+      });
+
+    // 3. Connect two distinct Harnesses simultaneously -> neither is kicked; isCanvasOnline remains false!
+    const h1 = await connectHarness('client-web-1', 'web');
+    const h2 = await connectHarness('client-other-2', 'other');
+    expect(srv.wsHub.isCanvasOnline).toBe(false);
+    expect(srv.wsHub.getHarnessStatus().connected).toBe(true);
+    expect(srv.wsHub.getHarnessStatus().connections).toHaveLength(2);
+    expect(h1.messages[0]?.type).toBe('harness:workspace-state');
+    expect(h1.messages[0]?.isCanvasOnline).toBe(false);
+
+    // 4. Reconnecting with same clientId closes ONLY the old socket with code 4009
+    const h1Replacement = await connectHarness('client-web-1', 'web');
+    const supersededCode = await h1.closedPromise;
+    expect(supersededCode).toBe(HARNESS_WS_CLOSE_SUPERSEDED);
+    expect(srv.wsHub.getHarnessStatus().connections).toHaveLength(2);
+
+    // 5. Canvas WS connecting flips isCanvasOnline -> true and pushes workspace-state to Harnesses
+    const canvasWs = await new Promise<WebSocket>((resolve, reject) => {
+      const ws = new WebSocket(
+        `ws://localhost:${srv.port}/ws`,
+        ['pinsight-v1', `token.${srv.token}`],
+        { origin: srv.canvasOrigin },
+      );
+      ws.on('open', () => setTimeout(() => resolve(ws), 50));
+      ws.on('error', reject);
+    });
+    expect(srv.wsHub.isCanvasOnline).toBe(true);
+    expect(
+      h1Replacement.messages.some(
+        (m) => m.type === 'harness:workspace-state' && m.isCanvasOnline === true,
+      ),
+    ).toBe(true);
+
+    // 6. register-vite pushes updated viteOrigin to connected Harnesses
+    await fetch(`${srv.canvasOrigin}/api/v1/internal/register-vite`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${srv.token}`,
+      },
+      body: JSON.stringify({ viteOrigin: 'http://localhost:5199' }),
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(
+      h1Replacement.messages.some(
+        (m) => m.type === 'harness:workspace-state' && m.viteOrigin === 'http://localhost:5199',
+      ),
+    ).toBe(true);
+
+    canvasWs.close();
+    h1Replacement.ws.close();
+    h2.ws.close();
+  });
+
+  it('enforces /api/v1/dispatch origin, routing, sticky requestId cache, timeout 504, and late ack broadcast', async () => {
+    const wsRoot = await makeTempDir();
+    const home = await makeTempDir('dsh-home-');
+
+    // Seed a file exploration variant for promote dispatch
+    const v1Dir = path.join(wsRoot, '.pinsight', 'order', 'v1');
+    await fs.mkdir(v1Dir, { recursive: true });
+    await fs.writeFile(path.join(v1Dir, 'index.tsx'), 'export default () => null;', 'utf8');
+    await fs.writeFile(
+      path.join(v1Dir, 'meta.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        title: 'Order Split',
+        summary: 'Split layout',
+        entry: 'index.tsx',
+        dimensions: { layout: 'split', interaction: 'inline', density: 'compact' },
+      }),
+      'utf8',
+    );
+
+    const srv = await startCanvasServer({
+      workspaceRoot: wsRoot,
+      viteOrigin: 'http://localhost:5173',
+      port: 0,
+      overrideHome: home,
+      watch: false,
+      dispatchTimeoutMs: 120,
+    });
+    handles.push(srv);
+
+    const openPin = await srv.storage.createPin({
+      nodeId: 'file:order/v1',
+      url: 'http://localhost:5173/__pinsight/order/v1',
+      anchor: {
+        cssSelector: 'button.save',
+        relX: 0.5,
+        relY: 0.5,
+        viewport: { width: 1280, height: 800 },
+        outerHtmlSnippet: '<button class="save">Save</button>',
+      },
+      message: 'Fix spacing',
+    });
+    const fixedPin = await srv.storage.createPin({
+      nodeId: 'file:order/v1',
+      url: 'http://localhost:5173/__pinsight/order/v1',
+      anchor: {
+        cssSelector: 'h1',
+        relX: 0.2,
+        relY: 0.2,
+        viewport: { width: 1280, height: 800 },
+        outerHtmlSnippet: '<h1>Order</h1>',
+      },
+      message: 'Already fixed',
+    });
+    await srv.storage.markPinsFixed([{ pinId: fixedPin.id, summary: 'Done' }]);
+
+    const dispatchCall = (body: unknown, origin?: string) =>
+      rawHttpRequest({
+        port: srv.port,
+        path: '/api/v1/dispatch',
+        method: 'POST',
+        headers: {
+          Host: `localhost:${srv.port}`,
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${srv.token}`,
+          ...(origin !== undefined ? { Origin: origin } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+
+    // 1. Missing Origin rejected with 403 (stricter than general API)
+    const noOriginRes = await dispatchCall({
+      requestId: 'req_no_origin',
+      kind: 'pins',
+      pinIds: [openPin.id],
+    });
+    expect(noOriginRes.status).toBe(403);
+
+    // 2. Non-open pin rejected with 409
+    const nonOpenRes = await dispatchCall(
+      { requestId: 'req_non_open', kind: 'pins', pinIds: [fixedPin.id] },
+      srv.canvasOrigin,
+    );
+    expect(nonOpenRes.status).toBe(409);
+
+    // 3. Offline harness -> 503
+    const offlineRes = await dispatchCall(
+      { requestId: 'req_offline_1', kind: 'pins', pinIds: [openPin.id] },
+      srv.canvasOrigin,
+    );
+    expect(offlineRes.status).toBe(503);
+
+    // Connect an 'other' (non-web, canCreateSession: false) harness with NO matched sessions -> 422
+    const connectHarness = (
+      clientId: string,
+      opts: {
+        mode: 'web' | 'desktop' | 'other';
+        canCreateSession: boolean;
+        sessions: Array<{ sessionId: string; cwd: string; busy: boolean; lastActiveAt: number }>;
+        onDispatch?: (ws: WebSocket, msg: Record<string, unknown>) => void;
+      },
+    ) =>
+      new Promise<WebSocket>((resolve, reject) => {
+        const ws = new WebSocket(`ws://localhost:${srv.port}/ws/harness`, {
+          headers: { Authorization: `Bearer ${srv.token}` },
+        });
+        ws.on('message', (data) => {
+          const parsed = JSON.parse(String(data)) as Record<string, unknown>;
+          if (parsed.type === 'harness:dispatch') {
+            opts.onDispatch?.(ws, parsed);
+          }
+        });
+        ws.on('open', () => {
+          ws.send(
+            JSON.stringify({
+              type: 'harness:hello',
+              clientId,
+              harness: 'dsh',
+              mode: opts.mode,
+              dispatchable: true,
+              canCreateSession: opts.canCreateSession,
+              sessions: opts.sessions,
+            }),
+          );
+          setTimeout(() => resolve(ws), 40);
+        });
+        ws.on('error', reject);
+      });
+
+    const otherWs = await connectHarness('client-other', {
+      mode: 'other',
+      canCreateSession: false,
+      sessions: [],
+    });
+    const cannotCreateRes = await dispatchCall(
+      { requestId: 'req_no_session', kind: 'pins', pinIds: [openPin.id] },
+      srv.canvasOrigin,
+    );
+    expect(cannotCreateRes.status).toBe(422);
+
+    // Connect two web harnesses that can both create sessions -> 409 ambiguous candidates
+    const receivedByWeb1: Array<Record<string, unknown>> = [];
+    const receivedByWeb2: Array<Record<string, unknown>> = [];
+    const web1Ws = await connectHarness('client-web-1', {
+      mode: 'web',
+      canCreateSession: true,
+      sessions: [],
+      onDispatch: (ws, msg) => {
+        receivedByWeb1.push(msg);
+        if (msg.requestId === 'req_timeout_late') {
+          // Delay ack past 120ms timeout to test 504 + late ack
+          setTimeout(() => {
+            ws.send(
+              JSON.stringify({
+                type: 'harness:dispatch-ack',
+                requestId: msg.requestId,
+                ok: true,
+                sessionId: 'sess_late',
+                queued: false,
+              }),
+            );
+          }, 220);
+          return;
+        }
+        ws.send(
+          JSON.stringify({
+            type: 'harness:dispatch-ack',
+            requestId: msg.requestId,
+            ok: true,
+            sessionId: 'sess_web1',
+            queued: true,
+          }),
+        );
+      },
+    });
+    const web2Ws = await connectHarness('client-web-2', {
+      mode: 'web',
+      canCreateSession: true,
+      sessions: [],
+      onDispatch: (_ws, msg) => {
+        receivedByWeb2.push(msg);
+      },
+    });
+
+    const ambiguousRes = await dispatchCall(
+      { requestId: 'req_ambig_1', kind: 'pins', pinIds: [openPin.id] },
+      srv.canvasOrigin,
+    );
+    expect(ambiguousRes.status).toBe(409);
+    const ambiguousJson = JSON.parse(ambiguousRes.body) as { candidates: unknown[] };
+    expect(ambiguousJson.candidates).toHaveLength(2);
+
+    // 4. Disambiguate with targetClientId + promote dispatch -> 200 & includes all 4 landing requirements
+    const promoteRes = await dispatchCall(
+      {
+        requestId: 'req_promote_ok',
+        kind: 'promote',
+        nodeId: 'file:order/v1',
+        targetClientId: 'client-web-1',
+      },
+      srv.canvasOrigin,
+    );
+    expect(promoteRes.status).toBe(200);
+    expect(JSON.parse(promoteRes.body)).toMatchObject({
+      ok: true,
+      sessionId: 'sess_web1',
+      queued: true,
+    });
+    const promoteDispatchMsg = receivedByWeb1.find((m) => m.requestId === 'req_promote_ok');
+    expect(promoteDispatchMsg).toBeDefined();
+    for (const reqText of PROMOTE_REQUIREMENTS) {
+      expect(String(promoteDispatchMsg?.instruction)).toContain(reqText);
+    }
+
+    // 5. Connect Canvas WS to observe late-ack harness:dispatch-result broadcast after 504
+    const canvasMessages: Array<Record<string, unknown>> = [];
+    const canvasWs = await new Promise<WebSocket>((resolve, reject) => {
+      const ws = new WebSocket(
+        `ws://localhost:${srv.port}/ws`,
+        ['pinsight-v1', `token.${srv.token}`],
+        { origin: srv.canvasOrigin },
+      );
+      ws.on('message', (data) => {
+        canvasMessages.push(JSON.parse(String(data)) as Record<string, unknown>);
+      });
+      ws.on('open', () => setTimeout(() => resolve(ws), 40));
+      ws.on('error', reject);
+    });
+
+    const timeoutRes = await dispatchCall(
+      {
+        requestId: 'req_timeout_late',
+        kind: 'pins',
+        pinIds: [openPin.id],
+        targetClientId: 'client-web-1',
+      },
+      srv.canvasOrigin,
+    );
+    expect(timeoutRes.status).toBe(504);
+
+    // Wait for late ack (~220ms total) -> Canvas WS should receive harness:dispatch-result
+    await new Promise((r) => setTimeout(r, 200));
+    const lateBroadcast = canvasMessages.find((m) => m.type === 'harness:dispatch-result');
+    expect(lateBroadcast).toBeDefined();
+    expect((lateBroadcast?.payload as Record<string, unknown>)?.sessionId).toBe('sess_late');
+
+    // Retrying with the same requestId returns cached 200 without dispatching to web2
+    const retryRes = await dispatchCall(
+      {
+        requestId: 'req_timeout_late',
+        kind: 'pins',
+        pinIds: [openPin.id],
+        targetClientId: 'client-web-2',
+      },
+      srv.canvasOrigin,
+    );
+    expect(retryRes.status).toBe(200);
+    expect(JSON.parse(retryRes.body)).toMatchObject({ ok: true, sessionId: 'sess_late' });
+    expect(receivedByWeb2).toHaveLength(0);
+
+    // Verify .events.jsonl recorded both dsh_dispatched events exactly once each
+    const rawEvents = await fs.readFile(path.join(wsRoot, '.pinsight', '.events.jsonl'), 'utf8');
+    const dispatched = rawEvents
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as Record<string, unknown>)
+      .filter((e) => e.type === 'dsh_dispatched');
+    expect(dispatched).toHaveLength(2);
+    expect(dispatched.map((e) => e.kind).sort()).toEqual(['pins', 'promote']);
+
+    canvasWs.close();
+    otherWs.close();
+    web1Ws.close();
+    web2Ws.close();
   });
 });

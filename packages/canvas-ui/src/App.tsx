@@ -3,6 +3,7 @@ import type {
   BridgeToCanvasMessage,
   CanvasToBridgeMessage,
 } from '@pinsight/shared/browser';
+import { DispatchOverlay } from './components/DispatchOverlay.js';
 import { NodeFrame } from './components/NodeFrame.js';
 import { PinPopover, clampPopoverPosition } from './components/PinPopover.js';
 import { PinSidebar } from './components/PinSidebar.js';
@@ -35,6 +36,8 @@ export function App() {
   const setPendingScrollPin = useCanvasStore((s) => s.setPendingScrollPin);
   const setActivePopover = useCanvasStore((s) => s.setActivePopover);
   const showToast = useCanvasStore((s) => s.showToast);
+  const setHarnessStatus = useCanvasStore((s) => s.setHarnessStatus);
+  const applyDispatchResult = useCanvasStore((s) => s.applyDispatchResult);
 
   const iframeMapRef = useRef(new Map<string, HTMLIFrameElement>());
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -98,6 +101,10 @@ export function App() {
           setPins(msg.payload.pins);
         } else if (msg.type === 'error:updated') {
           updateErrors(msg.payload as Parameters<typeof updateErrors>[0]);
+        } else if (msg.type === 'harness:status') {
+          setHarnessStatus(msg.payload);
+        } else if (msg.type === 'harness:dispatch-result') {
+          applyDispatchResult(msg.payload);
         }
       },
       (connected, authFailed) => {
@@ -107,7 +114,16 @@ export function App() {
         );
       },
     );
-  }, [hydrateInit, upsertNode, removeNode, setPins, setConnection, updateErrors]);
+  }, [
+    hydrateInit,
+    upsertNode,
+    removeNode,
+    setPins,
+    setConnection,
+    updateErrors,
+    setHarnessStatus,
+    applyDispatchResult,
+  ]);
 
   // Auto-dismiss toast
   useEffect(() => {
@@ -346,6 +362,8 @@ export function App() {
           initialScreenPos={getInitialPopoverScreenPos()}
         />
       )}
+
+      <DispatchOverlay />
 
       {toast && (
         <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-zinc-900/92 backdrop-blur-md text-xs font-medium text-white shadow-xl border border-white/10">

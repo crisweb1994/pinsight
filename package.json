@@ -7,7 +7,7 @@
     "node": ">=20.11.0"
   },
   "scripts": {
-    "build": "pnpm --filter @pinsight/shared build && pnpm --filter @pinsight/bridge build && pnpm --filter @pinsight/canvas-ui build && pnpm --filter @pinsight/server build && pnpm --filter @pinsight/vite build && pnpm --filter pinsight build",
+    "build": "pnpm --filter @pinsight/shared build && pnpm --filter @pinsight/bridge build && pnpm --filter @pinsight/canvas-ui build && pnpm --filter @pinsight/server build && pnpm --filter @pinsight/vite build && pnpm --filter pinsight build && pnpm --filter dsh-plugin-pinsight build",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
     "test:watch": "vitest",

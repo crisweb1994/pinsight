@@ -224,6 +224,8 @@ export interface DiscoverOptions {
   workspace?: string;
   cwd?: string;
   overrideHome?: string;
+  /** Default true. Pass false when session cwd is known to prevent cross-project global fallback. */
+  allowGlobalFallback?: boolean;
   probe?: (info: RuntimeInfo) => Promise<HealthProbeResult | null>;
 }
 
@@ -317,19 +319,21 @@ export async function discoverActiveInstance(
     };
   }
 
-  // Level 4: Global single instance or disambiguation
-  if (alive.length === 1) {
-    return {
-      status: 'found',
-      instance: alive[0].info,
-      health: alive[0].health,
-    };
-  }
-  if (alive.length > 1) {
-    return {
-      status: 'ambiguous',
-      candidates: alive.map((a) => a.info),
-    };
+  // Level 4: Global single instance or disambiguation (skipped when allowGlobalFallback === false)
+  if (options.allowGlobalFallback !== false) {
+    if (alive.length === 1) {
+      return {
+        status: 'found',
+        instance: alive[0].info,
+        health: alive[0].health,
+      };
+    }
+    if (alive.length > 1) {
+      return {
+        status: 'ambiguous',
+        candidates: alive.map((a) => a.info),
+      };
+    }
   }
 
   return {

@@ -256,4 +256,43 @@ describe('pinsight', () => {
     expect(report).toContain('25.0%');
     expect(report).toContain('6.00s');
   });
+
+  it('includes dsh_dispatched events in delivery friction and promote combo usage rate', async () => {
+    const ws = await makeTempDir();
+    const eventsPath = path.join(ws, '.pinsight', '.events.jsonl');
+    const baseTs = 1_700_000_100_000;
+
+    await appendJsonLine(eventsPath, {
+      ts: baseTs,
+      type: 'dsh_dispatched',
+      kind: 'promote',
+      pinIds: [],
+      nodeId: 'file:checkout/v1',
+      sessionId: 'sess_1',
+      latencyMs: 90,
+    });
+    await appendJsonLine(eventsPath, {
+      ts: baseTs + 2000,
+      type: 'pin_created',
+      pinId: 'pin_dsh_1',
+      nodeId: 'url:checkout',
+      url: 'http://localhost:5173/checkout',
+    });
+    await appendJsonLine(eventsPath, {
+      ts: baseTs + 5000,
+      type: 'dsh_dispatched',
+      kind: 'pins',
+      pinIds: ['pin_dsh_1'],
+      nodeId: 'url:checkout',
+      sessionId: 'sess_1',
+      latencyMs: 110,
+    });
+
+    const stats = await computeStats(ws);
+    expect(stats.deliveryFrictionSamplesMs).toEqual([3000]);
+    expect(stats.deliveryFrictionMedianMs).toBe(3000);
+    expect(stats.explorePromoteCount).toBe(1);
+    expect(stats.comboMatchedCount).toBe(1);
+    expect(stats.comboUsageRate).toBe(1);
+  });
 });

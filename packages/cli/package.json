@@ -1,6 +1,6 @@
 {
   "name": "pinsight",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "CLI and stdio MCP server for Pinsight visual AI frontend workbench",
   "license": "MIT",
   "keywords": ["pinsight", "mcp", "cli", "ai", "frontend", "canvas", "dom-pins"],

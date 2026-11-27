@@ -100,12 +100,116 @@ export interface HmrPageBootPayload {
   bootedAt: number;
 }
 
+export const HARNESS_WS_CLOSE_SUPERSEDED = 4009;
+
+export type HarnessClientMode = 'web' | 'desktop' | 'other';
+
+export interface HarnessSessionSummary {
+  sessionId: string;
+  title?: string;
+  cwd: string;
+  busy: boolean;
+  lastActiveAt: number;
+}
+
+export interface HarnessConnectionStatus {
+  clientId: string;
+  harness: 'dsh';
+  mode: HarnessClientMode;
+  dispatchable: boolean;
+  canCreateSession: boolean;
+  activeSession?: HarnessSessionSummary;
+  sessions: HarnessSessionSummary[];
+}
+
+export interface HarnessBridgeStatus {
+  connected: boolean;
+  connections: HarnessConnectionStatus[];
+}
+
+export interface HarnessDispatchResult {
+  requestId: string;
+  ok: boolean;
+  sessionId?: string;
+  queued?: boolean;
+  deduplicated?: boolean;
+  error?: string;
+}
+
+export type DispatchPayload =
+  | {
+      requestId: string;
+      sessionId?: string;
+      targetClientId?: string;
+      kind: 'pins';
+      pinIds: string[];
+      nodeId?: string;
+    }
+  | {
+      requestId: string;
+      sessionId?: string;
+      targetClientId?: string;
+      kind: 'promote';
+      nodeId: string;
+    };
+
+export interface HarnessWorkspaceStateMessage {
+  type: 'harness:workspace-state';
+  workspaceRoot: string;
+  canvasUrl: string;
+  viteOrigin: string;
+  openPinCount: number;
+  fixedPinCount: number;
+  isCanvasOnline: boolean;
+}
+
+export type HarnessWsMessage =
+  // Harness -> Server
+  | {
+      type: 'harness:hello';
+      clientId: string;
+      harness: 'dsh';
+      mode: HarnessClientMode;
+      dispatchable: boolean;
+      canCreateSession: boolean;
+      activeSession?: HarnessSessionSummary;
+      sessions: HarnessSessionSummary[];
+    }
+  | {
+      type: 'harness:state';
+      clientId: string;
+      dispatchable: boolean;
+      canCreateSession: boolean;
+      activeSession?: HarnessSessionSummary;
+      sessions: HarnessSessionSummary[];
+    }
+  | {
+      type: 'harness:dispatch-ack';
+      requestId: string;
+      ok: boolean;
+      sessionId?: string;
+      queued?: boolean;
+      deduplicated?: boolean;
+      error?: string;
+    }
+  // Server -> Harness
+  | HarnessWorkspaceStateMessage
+  | {
+      type: 'harness:dispatch';
+      requestId: string;
+      workspaceRoot: string;
+      payload: DispatchPayload;
+      instruction: string;
+    };
+
 export type ServerWsMessage =
   | { type: 'state:init'; payload: unknown }
   | { type: 'node:upserted'; payload: unknown }
   | { type: 'node:removed'; payload: { nodeId: string } }
   | { type: 'pin:updated'; payload: { pins: SpatialPin[] } }
-  | { type: 'error:updated'; payload: unknown };
+  | { type: 'error:updated'; payload: unknown }
+  | { type: 'harness:status'; payload: HarnessBridgeStatus }
+  | { type: 'harness:dispatch-result'; payload: HarnessDispatchResult };
 
 export type IpcParentToServerMessage =
   | {

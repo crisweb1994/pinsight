@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Code2, Copy, RotateCcw, Send, Trash2, X } from 'lucide-react';
-import { apiFetch } from '../lib/api.js';
+import { CheckCircle2, Code2, Copy, RotateCcw, Send, Trash2, X, Zap } from 'lucide-react';
+import { apiFetch, createDispatchRequestId } from '../lib/api.js';
 import { copyToClipboard } from '../lib/clipboard.js';
+import { executeHarnessDispatch } from '../lib/dispatch.js';
 import { formatPinsMarkdown } from '../prompts/templates.js';
 import { useCanvasStore } from '../store/canvas-store.js';
 
@@ -55,12 +56,14 @@ export function PinPopover({ popoverRef, initialScreenPos }: PinPopoverProps) {
   const pins = useCanvasStore((s) => s.pins);
   const nodes = useCanvasStore((s) => s.canvas.nodes);
   const variantMetas = useCanvasStore((s) => s.variantMetas);
+  const harness = useCanvasStore((s) => s.harness);
   const setActivePopover = useCanvasStore((s) => s.setActivePopover);
   const setNodeMode = useCanvasStore((s) => s.setNodeMode);
   const showToast = useCanvasStore((s) => s.showToast);
 
   const [text, setText] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [dispatching, setDispatching] = useState(false);
 
   if (!activePopover) return null;
 
@@ -211,6 +214,25 @@ export function PinPopover({ popoverRef, initialScreenPos }: PinPopoverProps) {
     showToast(ok ? '已复制该图钉 Markdown' : '剪贴板写入受限，请检查浏览器权限');
   };
 
+  const handleDispatchOne = async () => {
+    if (pin.status !== 'open' || dispatching) return;
+    setDispatching(true);
+    try {
+      await executeHarnessDispatch({
+        payload: {
+          requestId: createDispatchRequestId(),
+          kind: 'pins',
+          pinIds: [pin.id],
+          nodeId: pin.nodeId,
+        },
+        label: `直投图钉 ${pin.id}`,
+        onFallbackCopy: handleCopyOne,
+      });
+    } finally {
+      setDispatching(false);
+    }
+  };
+
   return (
     <div
       ref={popoverRef}
@@ -234,6 +256,18 @@ export function PinPopover({ popoverRef, initialScreenPos }: PinPopoverProps) {
           )}
         </div>
         <div className="flex items-center gap-0.5 shrink-0">
+          {harness.connected && pin.status === 'open' && (
+            <button
+              type="button"
+              disabled={dispatching}
+              onClick={handleDispatchOne}
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 transition mr-0.5"
+              title="一键直投该图钉至 DeepSeek Harness"
+            >
+              <Zap className="w-3 h-3" />
+              {dispatching ? '投递中' : '直投'}
+            </button>
+          )}
           <button
             type="button"
             onClick={handleCopyOne}

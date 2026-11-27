@@ -1,6 +1,10 @@
 import type {
   CanvasNode,
   CanvasState,
+  DispatchPayload,
+  HarnessBridgeStatus,
+  HarnessConnectionStatus,
+  HarnessDispatchResult,
   NodeMode,
   PinAnchor,
   PinViewportRect,
@@ -8,6 +12,23 @@ import type {
   VariantMeta,
 } from '@pinsight/shared';
 import { create } from 'zustand';
+
+export interface PendingDispatchRecord {
+  requestId: string;
+  payload: DispatchPayload;
+  label: string;
+  status: 'sending' | 'unknown' | 'succeeded' | 'failed';
+  sessionId?: string;
+  queued?: boolean;
+  error?: string;
+  updatedAt: number;
+}
+
+export interface AmbiguousDispatchState {
+  payload: DispatchPayload;
+  label: string;
+  candidates: HarnessConnectionStatus[];
+}
 
 export interface NodeErrorSummary {
   nodeId: string;
@@ -57,6 +78,9 @@ export interface CanvasStoreState {
   pendingScrollPinIdByNode: Record<string, string | null>;
   activePopover: ActivePopover | null;
   toast: string | null;
+  harness: HarnessBridgeStatus;
+  pendingDispatches: Record<string, PendingDispatchRecord>;
+  ambiguousDispatch: AmbiguousDispatchState | null;
 
   hydrateInit: (payload: {
     workspaceRoot: string;
@@ -65,6 +89,7 @@ export interface CanvasStoreState {
     canvas: CanvasState;
     variantMetas: Record<string, VariantMeta>;
     pins: SpatialPin[];
+    harness?: HarnessBridgeStatus;
     hasPreviewTsx: boolean;
     errors?: NodeErrorSummary[];
     warnings?: Array<{ code: string; message: string }>;
@@ -94,6 +119,11 @@ export interface CanvasStoreState {
     hasPreviewTsx?: boolean;
   }) => void;
   showToast: (msg: string | null) => void;
+  setHarnessStatus: (harness: HarnessBridgeStatus) => void;
+  upsertPendingDispatch: (record: PendingDispatchRecord) => void;
+  applyDispatchResult: (result: HarnessDispatchResult) => void;
+  dismissPendingDispatch: (requestId: string) => void;
+  setAmbiguousDispatch: (choice: AmbiguousDispatchState | null) => void;
 }
 
 export const useCanvasStore = create<CanvasStoreState>((set) => ({
@@ -123,6 +153,9 @@ export const useCanvasStore = create<CanvasStoreState>((set) => ({
   pendingScrollPinIdByNode: {},
   activePopover: null,
   toast: null,
+  harness: { connected: false, connections: [] },
+  pendingDispatches: {},
+  ambiguousDispatch: null,
 
   hydrateInit: (payload) =>
     set((state) => {
@@ -137,6 +170,7 @@ export const useCanvasStore = create<CanvasStoreState>((set) => ({
         canvas: payload.canvas,
         variantMetas: payload.variantMetas ?? {},
         pins: payload.pins ?? [],
+        harness: payload.harness ?? state.harness,
         hasPreviewTsx: payload.hasPreviewTsx,
         errorsByNode,
         warnings: payload.warnings ?? [],
@@ -261,4 +295,46 @@ export const useCanvasStore = create<CanvasStoreState>((set) => ({
     }),
 
   showToast: (toast) => set({ toast }),
+
+  setHarnessStatus: (harness) => set({ harness }),
+
+  upsertPendingDispatch: (record) =>
+    set((state) => ({
+      pendingDispatches: {
+        ...state.pendingDispatches,
+        [record.requestId]: record,
+      },
+    })),
+
+  applyDispatchResult: (result) =>
+    set((state) => {
+      const existing = state.pendingDispatches[result.requestId];
+      const nextPending = { ...state.pendingDispatches };
+      if (existing) {
+        nextPending[result.requestId] = {
+          ...existing,
+          status: result.ok ? 'succeeded' : 'failed',
+          sessionId: result.sessionId ?? existing.sessionId,
+          queued: result.queued ?? existing.queued,
+          error: result.error,
+          updatedAt: Date.now(),
+        };
+      }
+      const toastMsg = result.ok
+        ? `⚡ 直投已送达 DSH${result.sessionId ? `（${result.sessionId}）` : ''}${result.queued ? ' · 已排队' : ''}`
+        : `直投失败：${result.error ?? '未知错误'}`;
+      return {
+        pendingDispatches: nextPending,
+        toast: toastMsg,
+      };
+    }),
+
+  dismissPendingDispatch: (requestId) =>
+    set((state) => {
+      const next = { ...state.pendingDispatches };
+      delete next[requestId];
+      return { pendingDispatches: next };
+    }),
+
+  setAmbiguousDispatch: (ambiguousDispatch) => set({ ambiguousDispatch }),
 }));

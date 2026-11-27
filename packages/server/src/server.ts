@@ -8,10 +8,16 @@ import {
   AddUrlNodeRequestSchema,
   ArtifactEventSchema,
   CreatePinRequestSchema,
+  DispatchRequestSchema,
   MarkPinsFixedRequestSchema,
   PatchLayoutRequestSchema,
   ReopenPinRequestSchema,
+  type DispatchRequest,
+  type HarnessConnectionStatus,
+  type HarnessDispatchResult,
   type RuntimeInfo,
+  buildPinsDispatchInstruction,
+  buildPromoteDispatchInstruction,
   cleanupRuntimeInfo,
   generateAuthToken,
   isSameSite,
@@ -28,11 +34,12 @@ import {
   getSameSiteRedirectUrl,
   isHostAllowed,
   isOriginAllowedForApi,
+  isOriginStrictCanvas,
   verifyBearerHeader,
 } from './security.js';
 import { CanvasStorage } from './storage.js';
 import { WorkspaceWatcher } from './watcher.js';
-import { WsHub } from './ws-hub.js';
+import { type HarnessDispatchAck, WsHub } from './ws-hub.js';
 
 export interface CompileCheckResult {
   ok: boolean;
@@ -55,6 +62,7 @@ export interface StartCanvasServerOptions {
   watch?: boolean;
   watchDebounceMs?: number;
   registerRuntime?: boolean;
+  dispatchTimeoutMs?: number;
   compileCheck?: (nodeId?: string) => Promise<CompileCheckResult | null>;
 }
 
@@ -262,6 +270,7 @@ export async function startCanvasServer(
       canvasOrigin,
       canvasUrl,
       isCanvasOnline: wsHub.isCanvasOnline,
+      harness: wsHub.getHarnessStatus(),
       hasPreviewTsx: storage.getHasPreviewTsx(),
       warnings: errorStore.getWarnings(),
       nodes,
@@ -275,15 +284,251 @@ export async function startCanvasServer(
     canvas: storage.getCanvasState(),
     variantMetas: storage.getVariantMetas(),
     pins: storage.getPins({ status: 'all' }),
+    harness: wsHub.getHarnessStatus(),
     hasPreviewTsx: storage.getHasPreviewTsx(),
     errors: errorStore.getAllReports(Object.keys(storage.getCanvasState().nodes)),
     warnings: errorStore.getWarnings(),
   });
 
-  const wsHub = new WsHub(
+  const DISPATCH_CACHE_TTL_MS = 5 * 60 * 1000;
+  const dispatchTimeoutMs = options.dispatchTimeoutMs ?? 5000;
+
+  interface DispatchCacheEntry {
+    requestId: string;
+    clientId: string;
+    payload: DispatchRequest;
+    instruction: string;
+    kind: 'pins' | 'promote';
+    pinIds: string[];
+    nodeId?: string;
+    requestedAt: number;
+    updatedAt: number;
+    state: 'pending' | 'settled';
+    timedOut: boolean;
+    result?: HarnessDispatchResult;
+    eventRecorded: boolean;
+    recordPromise?: Promise<void>;
+  }
+
+  const dispatchCache = new Map<string, DispatchCacheEntry>();
+  const pendingDispatchWaiters = new Map<string, Set<(ack: HarnessDispatchAck) => void>>();
+
+  const pruneDispatchCache = () => {
+    const now = Date.now();
+    for (const [reqId, entry] of dispatchCache.entries()) {
+      if (now - entry.updatedAt > DISPATCH_CACHE_TTL_MS && !pendingDispatchWaiters.has(reqId)) {
+        dispatchCache.delete(reqId);
+      }
+    }
+  };
+
+  const handleHarnessDispatchAck = (clientId: string, ack: HarnessDispatchAck) => {
+    const entry = dispatchCache.get(ack.requestId);
+    if (!entry || entry.clientId !== clientId) return;
+
+    const result: HarnessDispatchResult = {
+      requestId: ack.requestId,
+      ok: ack.ok,
+      sessionId: ack.sessionId,
+      queued: ack.queued,
+      deduplicated: ack.deduplicated,
+      error: ack.error,
+    };
+
+    entry.state = 'settled';
+    entry.updatedAt = Date.now();
+    entry.result = result;
+
+    if (ack.ok && !entry.eventRecorded) {
+      entry.eventRecorded = true;
+      const latencyMs = Math.max(0, Date.now() - entry.requestedAt);
+      entry.recordPromise = storage
+        .recordEvent({
+          ts: entry.requestedAt,
+          type: 'dsh_dispatched',
+          kind: entry.kind,
+          pinIds: entry.pinIds,
+          nodeId: entry.nodeId,
+          sessionId: ack.sessionId,
+          latencyMs,
+        })
+        .catch(() => undefined);
+    }
+
+    const waiters = pendingDispatchWaiters.get(ack.requestId);
+    if (waiters && waiters.size > 0) {
+      pendingDispatchWaiters.delete(ack.requestId);
+      for (const resolve of waiters) {
+        resolve(ack);
+      }
+    }
+
+    if (entry.timedOut) {
+      const broadcastLate = () => {
+        wsHub.broadcast({ type: 'harness:dispatch-result', payload: result });
+      };
+      if (entry.recordPromise) {
+        void entry.recordPromise.finally(broadcastLate);
+      } else {
+        broadcastLate();
+      }
+    }
+  };
+
+  const buildWorkspaceStatePayload = () => {
+    const pins = storage.getPins({ status: 'all' });
+    return {
+      workspaceRoot,
+      canvasUrl,
+      viteOrigin,
+      openPinCount: pins.filter((p) => p.status === 'open').length,
+      fixedPinCount: pins.filter((p) => p.status === 'fixed').length,
+      isCanvasOnline: wsHub.isCanvasOnline,
+    };
+  };
+
+  const wsHub: WsHub = new WsHub(
     () => ({ allowedHosts, canvasOrigin, token }),
     buildInitState,
+    {
+      getWorkspaceState: buildWorkspaceStatePayload,
+      onDispatchAck: handleHarnessDispatchAck,
+    },
   );
+
+  const selectHarnessTarget = (
+    payload: DispatchRequest,
+    connections: HarnessConnectionStatus[],
+  ):
+    | { ok: true; target: HarnessConnectionStatus }
+    | { ok: false; status: number; body: Record<string, unknown> } => {
+    const dispatchable = connections.filter((c) => c.dispatchable);
+    if (dispatchable.length === 0) {
+      return {
+        ok: false,
+        status: 503,
+        body: { error: 'No dispatchable DSH harness connected', code: 'HARNESS_OFFLINE' },
+      };
+    }
+
+    if (payload.targetClientId) {
+      const target = dispatchable.find((c) => c.clientId === payload.targetClientId);
+      if (!target) {
+        return {
+          ok: false,
+          status: 503,
+          body: {
+            error: `Target harness client unavailable: ${payload.targetClientId}`,
+            code: 'HARNESS_TARGET_UNAVAILABLE',
+          },
+        };
+      }
+      return { ok: true, target };
+    }
+
+    if (payload.sessionId) {
+      const holding = dispatchable.filter((c) =>
+        c.sessions.some((s) => s.sessionId === payload.sessionId),
+      );
+      if (holding.length === 1) return { ok: true, target: holding[0] };
+      if (holding.length > 1) {
+        return {
+          ok: false,
+          status: 409,
+          body: {
+            error: 'Multiple harness connections hold the requested session',
+            code: 'AMBIGUOUS_HARNESS',
+            candidates: holding,
+          },
+        };
+      }
+      return {
+        ok: false,
+        status: 404,
+        body: {
+          error: `Session not found on any connected harness: ${payload.sessionId}`,
+          code: 'SESSION_NOT_FOUND',
+        },
+      };
+    }
+
+    const matched = dispatchable.filter((c) => c.sessions.length > 0);
+    if (matched.length === 1) return { ok: true, target: matched[0] };
+    if (matched.length > 1) {
+      const interactive = matched.filter((c) => c.mode === 'web' || c.mode === 'desktop');
+      if (interactive.length === 1) return { ok: true, target: interactive[0] };
+      return {
+        ok: false,
+        status: 409,
+        body: {
+          error:
+            'Multiple harness connections have matching workspace sessions; specify targetClientId or sessionId',
+          code: 'AMBIGUOUS_HARNESS',
+          candidates: interactive.length > 1 ? interactive : matched,
+        },
+      };
+    }
+
+    const creatable = dispatchable.filter(
+      (c) => (c.mode === 'web' || c.mode === 'desktop') && c.canCreateSession,
+    );
+    if (creatable.length === 1) return { ok: true, target: creatable[0] };
+    if (creatable.length > 1) {
+      return {
+        ok: false,
+        status: 409,
+        body: {
+          error:
+            'Multiple harness connections can create a new session; specify targetClientId',
+          code: 'AMBIGUOUS_HARNESS',
+          candidates: creatable,
+        },
+      };
+    }
+
+    return {
+      ok: false,
+      status: 422,
+      body: {
+        error:
+          'No matching session found for this workspace and no connected harness can create a session',
+        code: 'NO_MATCHING_SESSION',
+      },
+    };
+  };
+
+  const waitForDispatchAck = (
+    requestId: string,
+    timeoutMs: number,
+  ): Promise<HarnessDispatchAck | null> =>
+    new Promise((resolve) => {
+      let settled = false;
+      const onAck = (ack: HarnessDispatchAck) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(ack);
+      };
+
+      let set = pendingDispatchWaiters.get(requestId);
+      if (!set) {
+        set = new Set();
+        pendingDispatchWaiters.set(requestId, set);
+      }
+      set.add(onAck);
+
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        const current = pendingDispatchWaiters.get(requestId);
+        current?.delete(onAck);
+        if (current && current.size === 0) {
+          pendingDispatchWaiters.delete(requestId);
+        }
+        resolve(null);
+      }, timeoutMs);
+      timer.unref?.();
+    });
 
   const resolveErrorNodeId = (payload: { nodeId?: string; url?: string }): string | null => {
     if (payload.nodeId) return payload.nodeId;
@@ -491,6 +736,7 @@ export async function startCanvasServer(
         }
         const pin = await storage.createPin(parsed.data);
         wsHub.broadcast({ type: 'pin:updated', payload: { pins: storage.getPins({ status: 'all' }) } });
+        wsHub.pushWorkspaceState();
         sendJson(res, 201, { pin });
         return;
       }
@@ -508,6 +754,7 @@ export async function startCanvasServer(
             type: 'pin:updated',
             payload: { pins: storage.getPins({ status: 'all' }) },
           });
+          wsHub.pushWorkspaceState();
         }
         sendJson(res, 200, result);
         return;
@@ -518,6 +765,7 @@ export async function startCanvasServer(
         const pinId = decodeURIComponent(resolveMatch[1]);
         const pin = await storage.resolvePin(pinId);
         wsHub.broadcast({ type: 'pin:updated', payload: { pins: storage.getPins({ status: 'all' }) } });
+        wsHub.pushWorkspaceState();
         sendJson(res, 200, { pin });
         return;
       }
@@ -533,6 +781,7 @@ export async function startCanvasServer(
         }
         const pin = await storage.reopenPin(pinId, parsed.data.message);
         wsHub.broadcast({ type: 'pin:updated', payload: { pins: storage.getPins({ status: 'all' }) } });
+        wsHub.pushWorkspaceState();
         sendJson(res, 200, { pin });
         return;
       }
@@ -542,6 +791,7 @@ export async function startCanvasServer(
         const pinId = decodeURIComponent(deletePinMatch[1]);
         const pin = await storage.deletePin(pinId);
         wsHub.broadcast({ type: 'pin:updated', payload: { pins: storage.getPins({ status: 'all' }) } });
+        wsHub.pushWorkspaceState();
         sendJson(res, 200, { deleted: pin });
         return;
       }
@@ -573,7 +823,223 @@ export async function startCanvasServer(
         }
         wsHub.broadcast({ type: 'node:removed', payload: { nodeId } });
         wsHub.broadcast({ type: 'pin:updated', payload: { pins: storage.getPins({ status: 'all' }) } });
+        wsHub.pushWorkspaceState();
         sendJson(res, 200, { deleted: true, nodeId });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/v1/dispatch') {
+        if (!isOriginStrictCanvas(req.headers.origin, canvasOrigin)) {
+          sendJson(res, 403, { error: 'Forbidden: dispatch requires exact canvas Origin' });
+          return;
+        }
+
+        const body = await readJsonBody(req);
+        const parsed = DispatchRequestSchema.safeParse(body);
+        if (!parsed.success) {
+          sendJson(res, 400, {
+            error: 'Invalid dispatch payload',
+            details: parsed.error.flatten(),
+          });
+          return;
+        }
+
+        pruneDispatchCache();
+        const payload = parsed.data;
+        const existing = dispatchCache.get(payload.requestId);
+
+        if (existing) {
+          if (existing.state === 'settled' && existing.result) {
+            if (existing.recordPromise) {
+              await existing.recordPromise;
+            }
+            sendJson(res, existing.result.ok ? 200 : 502, existing.result);
+            return;
+          }
+
+          // Pending sticky retry: pin strictly to original clientId
+          const harnessStatus = wsHub.getHarnessStatus();
+          const originalConn = harnessStatus.connections.find(
+            (c) => c.clientId === existing.clientId && c.dispatchable,
+          );
+          if (!originalConn) {
+            sendJson(res, 503, {
+              error: 'Original harness connection is no longer available',
+              code: 'HARNESS_OFFLINE',
+              requestId: payload.requestId,
+            });
+            return;
+          }
+
+          existing.updatedAt = Date.now();
+          const ackPromise = waitForDispatchAck(payload.requestId, dispatchTimeoutMs);
+          const sent = wsHub.sendHarnessDispatch(existing.clientId, {
+            type: 'harness:dispatch',
+            requestId: existing.requestId,
+            workspaceRoot,
+            payload: existing.payload,
+            instruction: existing.instruction,
+          });
+          if (!sent) {
+            sendJson(res, 503, {
+              error: 'Failed to send dispatch to original harness connection',
+              code: 'HARNESS_OFFLINE',
+              requestId: payload.requestId,
+            });
+            return;
+          }
+
+          const ack = await ackPromise;
+          if (!ack) {
+            existing.timedOut = true;
+            sendJson(res, 504, {
+              ok: false,
+              error: 'Harness dispatch timed out; delivery status unknown',
+              code: 'DISPATCH_TIMEOUT',
+              requestId: payload.requestId,
+            });
+            return;
+          }
+          if (existing.recordPromise) {
+            await existing.recordPromise;
+          }
+          sendJson(res, ack.ok ? 200 : 502, existing.result);
+          return;
+        }
+
+        // Fresh requestId: validate workspace entities & build trusted short instruction
+        let instruction = '';
+        let eventPinIds: string[] = [];
+        let eventNodeId: string | undefined;
+
+        if (payload.kind === 'pins') {
+          const uniquePinIds = Array.from(new Set(payload.pinIds));
+          const allPins = new Map(storage.getPins({ status: 'all' }).map((p) => [p.id, p]));
+          const missingPinIds: string[] = [];
+          const nonOpenPinIds: string[] = [];
+          const matchedNodeIds = new Set<string>();
+
+          for (const pinId of uniquePinIds) {
+            const pin = allPins.get(pinId);
+            if (!pin) {
+              missingPinIds.push(pinId);
+              continue;
+            }
+            if (pin.status !== 'open') {
+              nonOpenPinIds.push(pinId);
+              continue;
+            }
+            if (payload.nodeId && pin.nodeId !== payload.nodeId) {
+              sendJson(res, 400, {
+                error: `Pin ${pinId} does not belong to node ${payload.nodeId}`,
+              });
+              return;
+            }
+            matchedNodeIds.add(pin.nodeId);
+          }
+
+          if (missingPinIds.length > 0) {
+            sendJson(res, 404, { error: 'Pin(s) not found', missingPinIds });
+            return;
+          }
+          if (nonOpenPinIds.length > 0) {
+            sendJson(res, 409, {
+              error: 'All pins must be in open status to dispatch',
+              code: 'PINS_NOT_OPEN',
+              nonOpenPinIds,
+            });
+            return;
+          }
+
+          instruction = buildPinsDispatchInstruction({
+            pinIds: uniquePinIds,
+            nodeId: payload.nodeId,
+          });
+          eventPinIds = uniquePinIds;
+          eventNodeId =
+            payload.nodeId ?? (matchedNodeIds.size === 1 ? Array.from(matchedNodeIds)[0] : undefined);
+        } else {
+          const node = storage.getCanvasState().nodes[payload.nodeId];
+          if (!node) {
+            sendJson(res, 404, { error: `Node not found: ${payload.nodeId}` });
+            return;
+          }
+          if (node.source.type !== 'file') {
+            sendJson(res, 400, { error: 'Only file exploration nodes can be promoted' });
+            return;
+          }
+          const meta = storage.getVariantMeta(node.id);
+          const openPins = storage.getPins({ nodeId: node.id, status: 'open' });
+          const entryPath = `.pinsight/${node.source.topic}/${node.source.variant}/${meta?.entry ?? 'index.tsx'}`;
+
+          instruction = buildPromoteDispatchInstruction({
+            nodeId: node.id,
+            entryPath,
+            title: meta?.title,
+            openPinCount: openPins.length,
+          });
+          eventPinIds = openPins.map((p) => p.id);
+          eventNodeId = node.id;
+        }
+
+        const selection = selectHarnessTarget(payload, wsHub.getHarnessStatus().connections);
+        if (!selection.ok) {
+          sendJson(res, selection.status, selection.body);
+          return;
+        }
+
+        const requestedAt = Date.now();
+        const cacheEntry: DispatchCacheEntry = {
+          requestId: payload.requestId,
+          clientId: selection.target.clientId,
+          payload,
+          instruction,
+          kind: payload.kind,
+          pinIds: eventPinIds,
+          nodeId: eventNodeId,
+          requestedAt,
+          updatedAt: requestedAt,
+          state: 'pending',
+          timedOut: false,
+          eventRecorded: false,
+        };
+        dispatchCache.set(payload.requestId, cacheEntry);
+
+        const ackPromise = waitForDispatchAck(payload.requestId, dispatchTimeoutMs);
+        const sent = wsHub.sendHarnessDispatch(selection.target.clientId, {
+          type: 'harness:dispatch',
+          requestId: payload.requestId,
+          workspaceRoot,
+          payload,
+          instruction,
+        });
+
+        if (!sent) {
+          dispatchCache.delete(payload.requestId);
+          pendingDispatchWaiters.delete(payload.requestId);
+          sendJson(res, 503, {
+            error: 'Failed to send dispatch to harness connection',
+            code: 'HARNESS_OFFLINE',
+          });
+          return;
+        }
+
+        const ack = await ackPromise;
+        if (!ack) {
+          cacheEntry.timedOut = true;
+          sendJson(res, 504, {
+            ok: false,
+            error: 'Harness dispatch timed out; delivery status unknown',
+            code: 'DISPATCH_TIMEOUT',
+            requestId: payload.requestId,
+          });
+          return;
+        }
+
+        if (cacheEntry.recordPromise) {
+          await cacheEntry.recordPromise;
+        }
+        sendJson(res, ack.ok ? 200 : 502, cacheEntry.result);
         return;
       }
 
@@ -765,6 +1231,7 @@ export async function startCanvasServer(
     recomputeOrigins();
     await persistRuntimeFiles();
     wsHub.broadcast({ type: 'state:init', payload: buildInitState() });
+    wsHub.pushWorkspaceState();
   };
 
   await persistRuntimeFiles();

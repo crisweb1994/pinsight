@@ -5,6 +5,7 @@ import { build, createServer, type ViteDevServer } from 'vite';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   checkTailwindV3Config,
+  getDefaultDevFrameAncestors,
   pinsight,
   injectTailwindV4Source,
   relaxFrameAncestorsCsp,
@@ -73,6 +74,17 @@ describe('@pinsight/vite', () => {
       ),
     ).toBe("default-src 'self'; frame-ancestors 'self' http://localhost:4310; script-src 'self'");
 
+    expect(
+      relaxFrameAncestorsCsp(
+        "frame-ancestors 'none'",
+        'http://localhost:4310',
+        getDefaultDevFrameAncestors('http://localhost:4310'),
+      ),
+    ).toBe(
+      "frame-ancestors 'self' http://localhost:4310 http://localhost:* http://127.0.0.1:* http://[::1]:*",
+    );
+    expect(getDefaultDevFrameAncestors('https://localhost:4310')).toContain('https://127.0.0.1:*');
+
     const root = await makeTempProject();
     const cssPath = path.join(root, 'src', 'index.css');
     const injected1 = injectTailwindV4Source('@import "tailwindcss";\nbody {}', cssPath, root);
@@ -117,6 +129,7 @@ describe('@pinsight/vite', () => {
         pinsight({
           autoStartServer: false,
           canvasOrigin: 'http://localhost:4310',
+          frameAncestors: ['http://127.0.0.1:3080'],
         }),
       ],
     });
@@ -137,9 +150,12 @@ describe('@pinsight/vite', () => {
     const hostRes = await fetch(`${baseUrl}/admin/`);
     expect(hostRes.status).toBe(200);
     expect(hostRes.headers.get('x-frame-options')).toBeNull();
-    expect(hostRes.headers.get('content-security-policy')).toContain(
-      "frame-ancestors 'self' http://localhost:4310",
-    );
+    const hostCsp = hostRes.headers.get('content-security-policy') ?? '';
+    expect(hostCsp).toContain("frame-ancestors 'self' http://localhost:4310");
+    expect(hostCsp).toContain('http://localhost:*');
+    expect(hostCsp).toContain('http://127.0.0.1:*');
+    expect(hostCsp).toContain('http://[::1]:*');
+    expect(hostCsp).toContain('http://127.0.0.1:3080');
     expect(htmlRes.headers.get('x-frame-options')).toBeNull();
 
     // 3. Bridge virtual module carries canvasOrigin constant with zero Token

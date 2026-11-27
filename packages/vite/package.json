@@ -1,6 +1,6 @@
 {
   "name": "@pinsight/vite",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Vite dev plugin for Pinsight — multi-variant UI exploration & spatial DOM pinning",
   "license": "MIT",
   "keywords": ["pinsight", "vite", "vite-plugin", "react", "ai", "mcp", "ui"],

@@ -1,9 +1,20 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CanvasNode, SpatialPin, VariantMeta } from '@pinsight/shared';
 import { clampPopoverPosition } from './components/PinPopover.js';
+import { executeHarnessDispatch } from './lib/dispatch.js';
 import { formatPinsMarkdown, formatPromotePrompt } from './prompts/templates.js';
 import { useCanvasStore } from './store/canvas-store.js';
 import { computeFitCamera } from './viewport/InfiniteViewport.js';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  useCanvasStore.setState({
+    harness: { connected: false, connections: [] },
+    pendingDispatches: {},
+    ambiguousDispatch: null,
+    toast: null,
+  });
+});
 
 describe('@pinsight/canvas-ui', () => {
   const sampleNode: CanvasNode = {
@@ -86,5 +97,104 @@ describe('@pinsight/canvas-ui', () => {
 
     store.removeNode('file:order/v2');
     expect(useCanvasStore.getState().canvas.nodes['file:order/v2']).toBeUndefined();
+  });
+
+  it('tracks DSH harness status, 409 candidates, 504 timeout -> late ack recovery, and fallback copy', async () => {
+    const store = useCanvasStore.getState();
+    store.setHarnessStatus({
+      connected: true,
+      connections: [
+        {
+          clientId: 'cli-web-1',
+          harness: 'dsh',
+          mode: 'web',
+          dispatchable: true,
+          canCreateSession: true,
+          sessions: [],
+        },
+      ],
+    });
+    expect(useCanvasStore.getState().harness.connected).toBe(true);
+
+    // 1. 409 ambiguous candidates -> opens ambiguousDispatch modal preserving requestId
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: 'Multiple harness connections',
+          code: 'AMBIGUOUS_HARNESS',
+          candidates: [
+            {
+              clientId: 'cli-web-1',
+              harness: 'dsh',
+              mode: 'web',
+              dispatchable: true,
+              canCreateSession: true,
+              sessions: [],
+            },
+            {
+              clientId: 'cli-web-2',
+              harness: 'dsh',
+              mode: 'web',
+              dispatchable: true,
+              canCreateSession: true,
+              sessions: [],
+            },
+          ],
+        }),
+        { status: 409, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    const ok409 = await executeHarnessDispatch({
+      payload: { requestId: 'req_ambig_ui_1', kind: 'pins', pinIds: ['pin_8f3k'] },
+      label: '直投 1 条待修复图钉',
+    });
+    expect(ok409).toBe(false);
+    expect(useCanvasStore.getState().ambiguousDispatch?.payload.requestId).toBe('req_ambig_ui_1');
+    expect(useCanvasStore.getState().ambiguousDispatch?.candidates).toHaveLength(2);
+
+    // 2. 504 timeout -> marks unknown; late WS harness:dispatch-result updates to succeeded
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ok: false,
+          code: 'DISPATCH_TIMEOUT',
+          requestId: 'req_timeout_ui_1',
+          error: 'Timeout',
+        }),
+        { status: 504, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    await executeHarnessDispatch({
+      payload: { requestId: 'req_timeout_ui_1', kind: 'promote', nodeId: 'file:order/v2' },
+      label: '直投移交方案',
+    });
+    expect(useCanvasStore.getState().pendingDispatches['req_timeout_ui_1']?.status).toBe('unknown');
+
+    useCanvasStore.getState().applyDispatchResult({
+      requestId: 'req_timeout_ui_1',
+      ok: true,
+      sessionId: 'sess_late_1',
+      queued: true,
+    });
+    expect(useCanvasStore.getState().pendingDispatches['req_timeout_ui_1']?.status).toBe(
+      'succeeded',
+    );
+    expect(useCanvasStore.getState().toast).toContain('sess_late_1');
+
+    // 3. 503 offline -> triggers fallback copy callback
+    const fallbackCopy = vi.fn();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'Offline', code: 'HARNESS_OFFLINE' }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    await executeHarnessDispatch({
+      payload: { requestId: 'req_offline_ui_1', kind: 'pins', pinIds: ['pin_8f3k'] },
+      label: '直投图钉',
+      onFallbackCopy: fallbackCopy,
+    });
+    expect(fallbackCopy).toHaveBeenCalledTimes(1);
   });
 });
