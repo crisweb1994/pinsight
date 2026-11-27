@@ -1,0 +1,53 @@
+name: Release to npm
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: 'https://registry.npmjs.org'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build, typecheck, and test
+        run: pnpm build && pnpm typecheck && pnpm test
+
+      - name: Publish public packages in dependency order
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          for dir in packages/server packages/vite packages/cli packages/dsh-plugin; do
+            name=$(node -p "require('./${dir}/package.json').name")
+            ver=$(node -p "require('./${dir}/package.json').version")
+            existing=$(npm view "${name}@${ver}" version 2>/dev/null || true)
+            if [ "${existing}" = "${ver}" ]; then
+              echo "Skipping ${name}@${ver} (already published)"
+              continue
+            fi
+            echo "Publishing ${name}@${ver}..."
+            pnpm --filter "${name}" publish --access public --no-git-checks
+          done
